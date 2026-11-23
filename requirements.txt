@@ -29,3 +29,6 @@ requests==2.32.5
 
 # Payments
 stripe==14.1.0
+
+# Audio ripulito delle tappe (2026-11-23): ffmpeg dentro il pacchetto, niente da installare sul server
+imageio-ffmpeg==0.6.0
