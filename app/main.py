@@ -142,6 +142,14 @@ async def follower_alerts():
     start_follower_alerts_loop()
 
 
+# "Riprendi da dove eri": promemoria del giorno dopo per i tour lasciati a metà (app/resume_reminders.py)
+@app.on_event("startup")
+async def resume_reminders():
+    from app.resume_reminders import start_resume_reminders_loop
+
+    start_resume_reminders_loop()
+
+
 @app.get("/health")
 def health():
     return {"ok": True}
