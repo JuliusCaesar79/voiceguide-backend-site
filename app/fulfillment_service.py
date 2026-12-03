@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.partner_levels import commission_for, maybe_promote
+
 from decimal import Decimal, ROUND_HALF_UP
 import os
 import uuid
@@ -258,20 +260,6 @@ def fulfill_paid_order(
     if partner and order.order_type != OrderType.PACKAGE_SCHOOL:
         order.partner_id = partner.id
 
-    # partner payout (non per SCHOOL)
-    if partner and order.order_type != OrderType.PACKAGE_SCHOOL:
-        try:
-            payout_amount = money2((total * Decimal(str(partner.commission_pct))) / Decimal("100"))
-            payout = PartnerPayout(
-                partner_id=partner.id,
-                order_id=order.id,
-                amount=payout_amount,
-                paid=False,
-            )
-            db.add(payout)
-        except Exception:
-            logger.exception("Partner payout creation failed for order_id=%s", order.id)
-
     # crea licenze
     created_codes: list[str] = []
     for _ in range(total_licenses_to_create):
@@ -295,6 +283,22 @@ def fulfill_paid_order(
         )
         db.add(lic)
         created_codes.append(code)
+
+    # partner (non per SCHOOL): livello automatico + commissione sul prezzo
+    # senza IVA (programma partner 2026-12, vedi app/partner_levels.py)
+    if partner and order.order_type != OrderType.PACKAGE_SCHOOL:
+        try:
+            db.flush()  # le licenze di questo ordine contano per il livello
+            maybe_promote(db, partner)
+            payout = PartnerPayout(
+                partner_id=partner.id,
+                order_id=order.id,
+                amount=commission_for(total, Decimal(str(partner.commission_pct))),
+                paid=False,
+            )
+            db.add(payout)
+        except Exception:
+            logger.exception("Partner payout creation failed for order_id=%s", order.id)
 
     db.add(order)
     db.commit()

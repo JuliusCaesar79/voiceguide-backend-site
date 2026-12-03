@@ -1,5 +1,6 @@
 # routers/admin_partner_requests.py
 
+from app.partner_levels import LEVEL_PCT
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from decimal import Decimal
@@ -31,11 +32,8 @@ logger = logging.getLogger(__name__)
 # -------------------------------------------------
 # TIER → COMMISSION DEFAULT
 # -------------------------------------------------
-TIER_DEFAULT_COMMISSION: dict[str, Decimal] = {
-    "BASE": Decimal("10.0"),
-    "PRO": Decimal("15.0"),
-    "ELITE": Decimal("20.0"),
-}
+# Programma 2026-12: 4 livelli automatici (app/partner_levels.py)
+TIER_DEFAULT_COMMISSION: dict[str, Decimal] = dict(LEVEL_PCT)
 
 
 def generate_referral_code() -> str:
@@ -60,7 +58,8 @@ def normalize_tier(tier_obj) -> str:
         val = str(tier_obj)
 
     val = str(val).strip().upper()
-    return val if val in TIER_DEFAULT_COMMISSION else "BASE"
+    # SENIOR si raggiunge solo con le vendite (livello automatico), non all'approvazione
+    return val if val in TIER_DEFAULT_COMMISSION and val in PartnerTier.__members__ else "BASE"
 
 
 @router.get("", response_model=list[PartnerRequestOut])

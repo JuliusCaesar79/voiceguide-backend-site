@@ -1,5 +1,6 @@
 # routers/admin_partners.py
 
+from app.partner_levels import LEVEL_PCT
 from typing import List, Optional
 from decimal import Decimal
 import logging
@@ -23,11 +24,8 @@ logger = logging.getLogger(__name__)
 # -------------------------------------------------
 # TIER → COMMISSION DEFAULT
 # -------------------------------------------------
-TIER_DEFAULT_COMMISSION: dict[str, Decimal] = {
-    "BASE": Decimal("10.0"),
-    "PRO": Decimal("15.0"),
-    "ELITE": Decimal("20.0"),
-}
+# Programma 2026-12: 4 livelli automatici (app/partner_levels.py)
+TIER_DEFAULT_COMMISSION: dict[str, Decimal] = dict(LEVEL_PCT)
 
 
 def normalize_tier(val: str | None) -> str:

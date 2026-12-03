@@ -9,6 +9,7 @@ class PartnerType(str, enum.Enum):
     BASE = "BASE"
     PRO = "PRO"
     ELITE = "ELITE"
+    SENIOR = "SENIOR"
 
 
 class Partner(Base):
