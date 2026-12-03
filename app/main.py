@@ -63,6 +63,11 @@ origins = [o.strip() for o in cors_env.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
+    # Anteprime del sito su Vercel (sito nuovo 2026-12) e sito in locale
+    allow_origin_regex=os.getenv(
+        "CORS_ORIGIN_REGEX",
+        r"^https://nextjs-boilerplate-[a-z0-9-]+\.vercel\.app$|^http://localhost:30[0-9]{2}$",
+    ),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -100,6 +105,7 @@ app.include_router(admin_licenses.router)
 app.include_router(trial_requests.router)
 app.include_router(admin_trial_requests.router)
 app.include_router(free_tours.router)
+app.include_router(free_tours.app_router)  # Area guide: 3 tour gratis con l'account
 app.include_router(admin_free_tours.router)
 app.include_router(free_tours_unsubscribe.router)
 

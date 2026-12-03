@@ -18,7 +18,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.exc import IntegrityError
 
@@ -132,6 +132,59 @@ def start(payload: StartIn, request: Request):
     return {"ok": True}
 
 
+def _issue_free_licenses(db, row, email: str, email_n: str, lang: str) -> list[tuple[str, int]]:
+    """Crea le 3 licenze su AirLink e nel DB per una registrazione gia' prenotata
+    (row.verified_at/claimed_email valorizzati), poi le manda per email."""
+    issued: list[tuple[str, int]] = []
+    try:
+        for max_guests in FREE_TIERS:
+            for _ in range(8):
+                candidate = generate_license_code()
+                try:
+                    create_license_on_airlink(candidate, max_guests)
+                    issued.append((candidate, max_guests))
+                    break
+                except ValueError as ve:
+                    if str(ve) == "CODE_EXISTS":
+                        continue
+                    raise
+            else:
+                raise RuntimeError("could not generate a unique license code")
+    except Exception as e:
+        # AirLink non raggiungibile: libero l'email cosi' l'utente puo'
+        # riprovare. Eventuali codici gia' creati restano inattivi su AirLink.
+        logger.error("Free tours AirLink FAILED for %s: %s (issued %s)", email_n, e, issued)
+        row.verified_at = None
+        row.claimed_email = None
+        db.commit()
+        raise HTTPException(status_code=502, detail="airlink_failed")
+
+    for code, max_guests in issued:
+        db.add(
+            License(
+                code=code,
+                license_type=LicenseType.SINGLE,
+                max_guests=max_guests,
+                duration_hours=4,
+                expires_at=None,  # i codici non scadono finche' non vengono attivati
+                is_active=True,
+                issued_to_email=email_n,
+                notes=f"Registrazione gratuita sito (3 tour) — {email}",
+                issued_by_admin=ISSUED_BY,
+                order_id=None,
+            )
+        )
+    row.license_codes = ",".join(code for code, _ in issued)
+    db.commit()
+
+    try:
+        send_free_tours_licenses_email(to_email=email, licenses=issued, language=lang)
+    except Exception as e:
+        # Le licenze esistono gia': l'admin le vede in dashboard e puo' rimandarle.
+        logger.error("Free tours licenses email FAILED for %s: %s", email, e)
+    return issued
+
+
 @router.post("/verify")
 def verify(payload: VerifyIn, request: Request):
     email = str(payload.email).strip()
@@ -183,55 +236,9 @@ def verify(payload: VerifyIn, request: Request):
             db.rollback()
             raise HTTPException(status_code=409, detail="already_claimed")
 
-        issued: list[tuple[str, int]] = []
-        try:
-            for max_guests in FREE_TIERS:
-                for _ in range(8):
-                    candidate = generate_license_code()
-                    try:
-                        create_license_on_airlink(candidate, max_guests)
-                        issued.append((candidate, max_guests))
-                        break
-                    except ValueError as ve:
-                        if str(ve) == "CODE_EXISTS":
-                            continue
-                        raise
-                else:
-                    raise RuntimeError("could not generate a unique license code")
-        except Exception as e:
-            # AirLink non raggiungibile: libero l'email cosi' l'utente puo'
-            # riprovare. Eventuali codici gia' creati restano inattivi su AirLink.
-            logger.error("Free tours AirLink FAILED for %s: %s (issued %s)", email_n, e, issued)
-            row.verified_at = None
-            row.claimed_email = None
-            db.commit()
-            raise HTTPException(status_code=502, detail="airlink_failed")
-
-        for code, max_guests in issued:
-            db.add(
-                License(
-                    code=code,
-                    license_type=LicenseType.SINGLE,
-                    max_guests=max_guests,
-                    duration_hours=4,
-                    expires_at=None,  # i codici non scadono finche' non vengono attivati
-                    is_active=True,
-                    issued_to_email=email_n,
-                    notes=f"Registrazione gratuita sito (3 tour) — {email}",
-                    issued_by_admin=ISSUED_BY,
-                    order_id=None,
-                )
-            )
-        row.license_codes = ",".join(code for code, _ in issued)
-        db.commit()
+        issued = _issue_free_licenses(db, row, email, email_n, payload.lang)
     finally:
         db.close()
-
-    try:
-        send_free_tours_licenses_email(to_email=email, licenses=issued, language=payload.lang)
-    except Exception as e:
-        # Le licenze esistono gia': l'admin le vede in dashboard e puo' rimandarle.
-        logger.error("Free tours licenses email FAILED for %s: %s", email, e)
 
     # I codici tornano anche al sito, che li mostra subito: l'email puo'
     # finire in spam (successo con Yahoo il 2026-10-23).
@@ -239,3 +246,84 @@ def verify(payload: VerifyIn, request: Request):
         "ok": True,
         "licenses": [{"code": code, "max_guests": n} for code, n in issued],
     }
+
+
+# ---------------------------------------------------------------------------
+# Area guide del sito (2026-12): la guida e' gia' entrata con il suo account
+# (lo stesso dell'app, email confermata da Supabase), quindi niente secondo
+# codice via email. Stesse regole: una volta per email, limite per IP.
+# ---------------------------------------------------------------------------
+app_router = APIRouter(prefix="/api/app", tags=["Area guide"])
+
+
+class ClaimIn(BaseModel):
+    lang: Lang = "it"
+
+
+@app_router.post("/free-tours")
+def claim_with_account(
+    payload: ClaimIn,
+    request: Request,
+    authorization: str | None = Header(default=None),
+):
+    from routers.app_licenses import _supabase_email
+
+    email = _supabase_email(authorization)
+    email_n = normalize_email(email)
+    if is_disposable(email_n):
+        raise HTTPException(status_code=400, detail="invalid_email")
+    ip = _client_ip(request)
+    now = datetime.now(timezone.utc)
+
+    db = SessionLocal()
+    try:
+        if _already_claimed(db, email_n):
+            raise HTTPException(status_code=409, detail="already_claimed")
+        if ip:
+            claims_today = (
+                db.query(FreeTourSignup)
+                .filter(
+                    FreeTourSignup.ip_address == ip,
+                    FreeTourSignup.verified_at >= now - timedelta(days=1),
+                )
+                .count()
+            )
+            if claims_today >= MAX_CLAIMS_PER_IP_PER_DAY:
+                raise HTTPException(status_code=429, detail="rate_limited")
+
+        row = FreeTourSignup(
+            email=email,
+            email_normalized=email_n,
+            language=payload.lang,
+            code_hash="account",  # nessun codice: email gia' verificata dall'account
+            code_expires_at=now,
+            attempts=0,
+            ip_address=ip,
+            verified_at=now,
+            claimed_email=email_n,
+        )
+        db.add(row)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="already_claimed")
+
+        issued = _issue_free_licenses(db, row, email, email_n, payload.lang)
+    finally:
+        db.close()
+
+    return {"ok": True, "licenses": [{"code": code, "max_guests": n} for code, n in issued]}
+
+
+@app_router.get("/free-tours")
+def free_tours_status(authorization: str | None = Header(default=None)):
+    """Per l'Area guide: i 3 tour gratis sono ancora da prendere?"""
+    from routers.app_licenses import _supabase_email
+
+    email_n = normalize_email(_supabase_email(authorization))
+    db = SessionLocal()
+    try:
+        return {"claimed": _already_claimed(db, email_n)}
+    finally:
+        db.close()
