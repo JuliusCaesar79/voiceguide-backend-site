@@ -116,23 +116,26 @@ def partner_payout_list(
             detail="Partner non trovato.",
         )
 
-    payouts = (
-        db.query(PartnerPayout)
+    rows = (
+        db.query(PartnerPayout, Order.payment_status)
+        .outerjoin(Order, Order.id == PartnerPayout.order_id)
         .filter(PartnerPayout.partner_id == partner_id)
         .order_by(PartnerPayout.created_at.desc())
         .all()
     )
 
+    # refunded: la vendita è stata rimborsata -> la commissione non conta
     return [
         {
             "id": p.id,
             "amount": float(p.amount),
+            "refunded": st == PaymentStatus.REFUNDED,
             "paid": bool(p.paid),
             "created_at": p.created_at.isoformat() if getattr(p, "created_at", None) else None,
             "order_id": getattr(p, "order_id", None),
             "note": getattr(p, "note", None),
         }
-        for p in payouts
+        for p, st in rows
     ]
 
 

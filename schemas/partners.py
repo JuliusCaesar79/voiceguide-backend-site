@@ -7,10 +7,9 @@ from enum import Enum
 from datetime import datetime
 
 
-class PartnerType(str, Enum):
-    BASE = "BASE"
-    PRO = "PRO"
-    ELITE = "ELITE"
+# Stessi 4 livelli del modello (BASE/PRO/ELITE/SENIOR, programma 2026-12):
+# prima qui mancava SENIOR e un partner Senior mandava in errore la lista admin.
+from models.partners import PartnerType  # noqa: E402
 
 
 class PartnerCreate(BaseModel):

@@ -1,6 +1,6 @@
 # routers/admin_partners.py
 
-from app.partner_levels import LEVEL_PCT
+from app.partner_levels import LEVEL_PCT, level_for, licences_sold_12m
 from typing import List, Optional
 from decimal import Decimal
 import logging
@@ -78,7 +78,7 @@ def admin_count_partners(
 # ---------------------------------------------------------
 # 1️⃣ LISTA COMPLETA PARTNER (SOLO ADMIN)
 # ---------------------------------------------------------
-@router.get("/", response_model=List[PartnerOut])
+@router.get("/")
 def admin_list_partners(
     active: Optional[str] = Query(default=None, description="true/false per filtrare is_active"),
     db: Session = Depends(get_db),
@@ -95,13 +95,23 @@ def admin_list_partners(
     elif active_bool is False:
         q = q.filter(Partner.is_active.is_(False))
 
-    return q.all()
+    return [_with_level(db, p) for p in q.all()]
+
+
+def _with_level(db: Session, p: Partner) -> dict:
+    """PartnerOut + licenze vendute negli ultimi 12 mesi e livello che il
+    partner avrebbe in automatico (per decidere le promozioni a mano)."""
+    sold = licences_sold_12m(db, p.id)
+    auto_lvl, _ = level_for(sold)
+    data = PartnerOut.model_validate(p).model_dump()
+    data.update(licences_sold_12m=sold, auto_level=auto_lvl.value, language=p.language)
+    return data
 
 
 # ---------------------------------------------------------
 # 2️⃣ DETTAGLIO SINGOLO PARTNER (SOLO ADMIN)
 # ---------------------------------------------------------
-@router.get("/{partner_id}", response_model=PartnerOut)
+@router.get("/{partner_id}")
 def admin_get_partner_detail(
     partner_id: int,
     db: Session = Depends(get_db),
@@ -113,7 +123,7 @@ def admin_get_partner_detail(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Partner non trovato.",
         )
-    return partner
+    return _with_level(db, partner)
 
 
 # ---------------------------------------------------------
@@ -138,7 +148,7 @@ def admin_create_partner(
     except Exception:
         raise HTTPException(
             status_code=400,
-            detail="partner_type deve essere BASE, PRO o ELITE.",
+            detail="partner_type deve essere BASE, PRO, ELITE o SENIOR.",
         )
 
     partner = Partner(
@@ -161,11 +171,12 @@ def admin_create_partner(
 # ---------------------------------------------------------
 # 4️⃣ PROMUOVI / DECLASSA PARTNER (SOLO ADMIN)
 # ---------------------------------------------------------
-@router.patch("/{partner_id}/tier", response_model=PartnerOut)
+@router.patch("/{partner_id}/tier")
 def admin_set_partner_tier(
     partner_id: int,
-    tier: str = Query(..., description="BASE|PRO|ELITE"),
+    tier: str = Query(..., description="BASE|PRO|ELITE|SENIOR"),
     commission_pct: Decimal | None = Query(default=None, description="Override 0-100 (opzionale)"),
+    notify: bool = Query(default=True, description="Avvisa il partner via email"),
     db: Session = Depends(get_db),
     admin=Depends(get_current_admin),
 ):
@@ -184,11 +195,19 @@ def admin_set_partner_tier(
 
     partner.partner_type = PartnerType(chosen_tier)
     partner.commission_pct = final_comm
+    # Traccia del cambio a mano nelle note (il livello automatico sale da
+    # solo ma non scende mai: una promozione a mano resta valida).
+    from datetime import date
+    pct_txt = f"{final_comm:f}".rstrip("0").rstrip(".") if "." in f"{final_comm:f}" else f"{final_comm:f}"
+    stamp = f"{date.today():%d/%m/%Y}: livello cambiato a mano {old_tier} -> {chosen_tier} ({pct_txt}%)"
+    partner.notes = ((partner.notes + chr(10)) if partner.notes else "") + stamp
 
     db.add(partner)
     db.commit()
     db.refresh(partner)
 
+    if not notify:
+        return _with_level(db, partner)
     try:
         from app.email_service import send_partner_tier_changed_email
         send_partner_tier_changed_email(
@@ -196,13 +215,13 @@ def admin_set_partner_tier(
             partner_name=partner.name,
             old_tier=old_tier,
             new_tier=chosen_tier,
-            commission_pct=str(final_comm),
+            commission_pct=pct_txt,
             language=partner.language,
         )
     except Exception as e:
         logger.warning("Email tier change fallita partner_id=%s: %s", partner_id, str(e))
 
-    return partner
+    return _with_level(db, partner)
 
 
 # ---------------------------------------------------------
