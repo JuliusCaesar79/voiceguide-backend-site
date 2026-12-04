@@ -466,6 +466,10 @@ def create_order_real(data: CheckoutIntent, db: Session = Depends(get_db)):
     order_type, package_id, quantity = _parse_product_to_order_fields(db, resolved_product)
 
     partner = get_active_partner_by_code(db, data.customer.partner_code)
+    # Programma partner 2026-12: chi compra con il PROPRIO codice (stessa
+    # email del partner) non ha sconto e non genera commissione.
+    if partner and (partner.email or "").strip().lower() == data.customer.email.strip().lower():
+        partner = None
 
     subtotal, discount, total = _calc_amounts_from_db(
         db=db,

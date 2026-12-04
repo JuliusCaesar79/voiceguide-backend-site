@@ -202,7 +202,7 @@ def send_order_received_email(
 
 
 # -------------------------------------------------
-# PARTNER EMAILS (APPROVE / REJECT / TIER / CLOSE): in 5 lingue in app/partner_emails.py
+# PARTNER EMAILS (APPROVE / REJECT / TIER / CLOSE): in 14 lingue in app/partner_emails.py
 # -------------------------------------------------
 def send_partner_request_approved_email(
     to_email: str,

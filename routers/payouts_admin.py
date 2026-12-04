@@ -10,7 +10,7 @@ from sqlalchemy import func
 
 from app.db import get_db
 from routers.auth_admin import get_current_admin
-from models.orders import Order
+from models.orders import Order, PaymentStatus
 from models.partners import Partner
 from models.partner_payouts import PartnerPayout
 from models.partner_payments import PartnerPayment  # ✅ NEW
@@ -66,9 +66,11 @@ def payouts_by_partner(
 
     for p in partners:
         # ✅ totale commissioni maturate (per ordine)
+        # Commissioni sulle vendite rimborsate escluse (programma 2026-12)
         generated = (
             db.query(func.coalesce(func.sum(PartnerPayout.amount), 0))
-            .filter(PartnerPayout.partner_id == p.id)
+            .join(Order, Order.id == PartnerPayout.order_id)
+            .filter(PartnerPayout.partner_id == p.id, Order.payment_status != PaymentStatus.REFUNDED)
             .scalar()
         )
         generated_float = float(generated) if generated is not None else 0.0

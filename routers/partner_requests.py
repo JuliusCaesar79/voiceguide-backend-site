@@ -10,8 +10,14 @@ from sqlalchemy.orm import Session
 import logging
 
 from app.db import get_db
-from app.partner_emails import send_partner_request_admin_notice, send_partner_request_received_email
-from models.partner_requests import PartnerRequest, PartnerRequestStatus
+from app.partner_emails import (
+    send_partner_request_admin_notice,
+    send_partner_request_received_email,
+    send_partner_welcome_email,
+)
+from app.partner_levels import LEVEL_PCT
+from models.partner_requests import PartnerRequest, PartnerRequestStatus, PartnerTier
+from models.partners import Partner, PartnerType
 from schemas.partner_requests import PartnerRequestCreate, PartnerRequestOut
 
 router = APIRouter(prefix="/partner-requests", tags=["Partner Requests"])
@@ -136,6 +142,9 @@ def create_partner_request(payload: dict, db: Session = Depends(get_db)):
     if not email:
         raise HTTPException(status_code=422, detail="Missing field: email")
 
+    if parsed_public is not None:
+        return _public_signup(db, parsed_public, name, email, notes)
+
     # Anti-duplicati applicativo (se già pending)
     existing = (
         db.query(PartnerRequest)
@@ -157,7 +166,7 @@ def create_partner_request(payload: dict, db: Session = Depends(get_db)):
         partner_tier=partner_tier,  # string coerente col DB ENUM
         notes=notes,
         status=PartnerRequestStatus.PENDING,
-        language=(parsed_public.language or "it")[:5] if parsed_public is not None else None,
+        language=None,
     )
 
     db.add(req)
@@ -173,17 +182,86 @@ def create_partner_request(payload: dict, db: Session = Depends(get_db)):
         )
 
     db.refresh(req)
+    return req
 
-    # Email non bloccanti: conferma a chi si candida (solo form del sito) e
-    # avviso all'admin. Un errore di invio non annulla la candidatura.
-    if parsed_public is not None:
-        try:
-            send_partner_request_received_email(email, name, parsed_public.language or "it")
-        except Exception as e:
-            logger.warning("Partner request confirmation email FAILED for %s: %s", email, e)
-        try:
-            send_partner_request_admin_notice(name, email, parsed_public.organization, notes)
-        except Exception as e:
-            logger.warning("Partner request admin notice FAILED for %s: %s", email, e)
 
+def _new_referral_code(db: Session) -> str:
+    from routers.admin_partner_requests import generate_referral_code
+
+    code = generate_referral_code()
+    while db.query(Partner).filter(Partner.referral_code == code).first():
+        code = generate_referral_code()
+    return code
+
+
+def _public_signup(db: Session, data: PartnerRequestPublicIn, name: str, email: str, notes: Optional[str]):
+    """Iscrizione dal sito (decisione di Stefano, 2026-12-04): il partner è
+    attivo SUBITO, livello Base 10% (poi sale da solo, app/partner_levels.py).
+    Email di benvenuto con codice, link, livelli e pannello da installare;
+    avviso a Stefano, che può sempre chiudere la collaborazione dall'admin.
+
+    Se l'email è già di un partner attivo: rimandiamo il benvenuto (con il
+    suo codice) a quella stessa email, senza creare nulla. Se il partner era
+    stato chiuso: 409, decide l'admin."""
+    language = (data.language or "it")[:5]
+
+    partner = db.query(Partner).filter(Partner.email == email).first()
+    req = db.query(PartnerRequest).filter(PartnerRequest.email == email).first()
+    if partner is not None:
+        if not partner.is_active:
+            raise HTTPException(status_code=409, detail="partner_closed")
+        try:
+            send_partner_welcome_email(email, partner.referral_code, partner.name, partner.language or language)
+        except Exception as e:
+            logger.warning("Partner welcome (again) FAILED for %s: %s", email, e)
+        if req is None:
+            req = PartnerRequest(
+                name=name, email=email, partner_tier=PartnerTier.BASE, notes=notes,
+                status=PartnerRequestStatus.APPROVED, language=language,
+            )
+            db.add(req)
+            db.commit()
+            db.refresh(req)
+        return req
+
+    if req is not None and req.status == PartnerRequestStatus.REJECTED:
+        raise HTTPException(status_code=409, detail="partner_rejected")
+
+    code = _new_referral_code(db)
+    partner = Partner(
+        name=name,
+        email=email,
+        partner_type=PartnerType.BASE,
+        commission_pct=LEVEL_PCT["BASE"],
+        referral_code=code,
+        notes=(f"Iscritto dal sito. Attività: {data.organization}" if data.organization else "Iscritto dal sito")[:1000],
+        is_active=True,
+        language=language,
+    )
+    db.add(partner)
+    if req is None:
+        req = PartnerRequest(name=name, email=email, partner_tier=PartnerTier.BASE, notes=notes, language=language,
+                             status=PartnerRequestStatus.APPROVED)
+        db.add(req)
+    else:  # una vecchia richiesta ancora in attesa: la chiudiamo come approvata
+        req.status = PartnerRequestStatus.APPROVED
+        req.partner_tier = PartnerTier.BASE
+        req.language = language
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="A request for this email already exists.")
+    db.refresh(req)
+    logger.info("PARTNER SIGNUP auto-active email=%s code=%s lang=%s", email, code, language)
+
+    # Email non bloccanti: un errore di invio non annulla l'iscrizione.
+    try:
+        send_partner_welcome_email(email, code, name, language)
+    except Exception as e:
+        logger.warning("Partner welcome email FAILED for %s: %s", email, e)
+    try:
+        send_partner_request_admin_notice(name, email, data.organization, notes, referral_code=code)
+    except Exception as e:
+        logger.warning("Partner signup admin notice FAILED for %s: %s", email, e)
     return req

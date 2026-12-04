@@ -12,6 +12,7 @@ from models.orders import Order, OrderType, PaymentStatus
 from models.partner_payouts import PartnerPayout
 from models.partner_payments import PartnerPayment  # ✅ NEW
 from models.licenses import License
+from app.partner_levels import LEVELS, licences_sold_12m
 
 router = APIRouter(prefix="/partner", tags=["Partner Portal"])
 
@@ -64,9 +65,11 @@ def partner_summary(
     # =========================
     # COMMISSIONI MATURATE
     # =========================
+    # Le commissioni sulle vendite rimborsate non contano (programma 2026-12).
     total_generated = (
         db.query(func.coalesce(func.sum(PartnerPayout.amount), 0))
-        .filter(PartnerPayout.partner_id == partner_id)
+        .join(Order, Order.id == PartnerPayout.order_id)
+        .filter(PartnerPayout.partner_id == partner_id, Order.payment_status != PaymentStatus.REFUNDED)
         .scalar()
         or Decimal("0")
     )
@@ -122,6 +125,24 @@ def partner_summary(
         else None,
         "commission_pct": float(current_partner.commission_pct or 0),
         "partner_level": _build_partner_level_label(current_partner),
+        # Livelli automatici (2026-12): licenze degli ultimi 12 mesi e prossimo livello
+        **_level_progress(db, current_partner),
+    }
+
+
+def _level_progress(db: Session, partner: Partner) -> dict:
+    sold = licences_sold_12m(db, partner.id)
+    current = partner.partner_type.value if partner.partner_type else "BASE"
+    names = [lvl.value for lvl, _, _ in LEVELS]
+    idx = names.index(current) if current in names else 0
+    nxt = LEVELS[idx + 1] if idx + 1 < len(LEVELS) else None
+    return {
+        "licences_sold_12m": sold,
+        "levels": [{"name": lvl.value, "min_licences": n, "commission_pct": float(p)} for lvl, n, p in LEVELS],
+        "next_level": nxt[0].value if nxt else None,
+        "next_level_at": nxt[1] if nxt else None,
+        "next_level_pct": float(nxt[2]) if nxt else None,
+        "licences_to_next": max(0, nxt[1] - sold) if nxt else 0,
     }
 
 

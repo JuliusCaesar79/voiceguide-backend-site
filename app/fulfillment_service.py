@@ -225,6 +225,10 @@ def fulfill_paid_order(
         return {"ok": True, "status": "already_fulfilled", "licenses": all_codes}
 
     partner = _get_active_partner_by_code(db, order.referral_code)
+    # Acquisto con il proprio codice (stessa email del partner): niente sconto
+    # né commissione (programma partner 2026-12).
+    if partner and (partner.email or "").strip().lower() == (order.buyer_email or "").strip().lower():
+        partner = None
 
     # usa la tabella packages (FK)
     pkg = _load_package(db, order)
