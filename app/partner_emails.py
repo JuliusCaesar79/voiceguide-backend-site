@@ -163,22 +163,23 @@ def send_partner_welcome_email(
       <div style="text-align:center;margin:0 0 18px;">
         <span style="display:inline-block;background:#FFF1C7;border:2px dashed #FFC226;border-radius:14px;padding:12px 22px;font-size:24px;font-weight:bold;letter-spacing:2px;">{escape(referral_code)}</span>
       </div>
+      {p(t["w_dash"])}
+      <p style="margin:0 0 16px;"><a href="{escape(portal)}" style="display:inline-block;background:#FFC226;color:#14161B;text-decoration:none;font-weight:bold;font-size:15px;padding:14px 22px;border-radius:999px;">{escape(t["w_button"])} →</a></p>
+      <p style="margin:0 0 6px;font-size:14px;font-weight:bold;">{escape(t["w_install"])}</p>
+      {p(t["w_android"], muted=True)}
+      {p(t["w_iphone"], muted=True)}
+      <hr style="border:0;border-top:1px solid #EEE6D6;margin:8px 0 22px;">
       {p(t["w_how"])}
       {p(t["w_link"])}
       <p style="margin:0 0 20px;font-size:14px;word-break:break-all;"><a href="{escape(link)}" style="color:#9A6B00;font-weight:bold;">{escape(link)}</a></p>
       {levels_html}
-      {p(t["w_dash"])}
-      <p style="margin:0 0 16px;"><a href="{escape(portal)}" style="display:inline-block;background:#FFC226;color:#14161B;text-decoration:none;font-weight:bold;font-size:14px;padding:12px 20px;border-radius:999px;">{escape(t["w_button"])} →</a></p>
-      <p style="margin:0 0 6px;font-size:14px;font-weight:bold;">{escape(t["w_install"])}</p>
-      {p(t["w_android"], muted=True)}
-      {p(t["w_iphone"], muted=True)}
       {p(t["w_rules"], muted=True)}
       {p(t["help"])}
       <p style="margin:0;font-size:14px;color:#14161B;">{escape(t["signoff"])}</p>
     """
-    text = [hi, "", intro, "", f"{t['w_code']}: {referral_code}", "", t["w_how"], "", t["w_link"], link, ""]
-    text += levels_text
-    text += ["", t["w_dash"], portal, "", t["w_install"], t["w_android"], t["w_iphone"], "", t["w_rules"], "", t["help"], WHATSAPP_URL, "", t["signoff"]]
+    text = [hi, "", intro, "", f"{t['w_code']}: {referral_code}", "", t["w_dash"], portal, "", t["w_install"], t["w_android"], t["w_iphone"], ""]
+    text += [t["w_how"], "", t["w_link"], link, ""] + levels_text
+    text += ["", t["w_rules"], "", t["help"], WHATSAPP_URL, "", t["signoff"]]
     _send(to_email, t["w_subject"], t["w_title"], lang, html, text)
 
 
