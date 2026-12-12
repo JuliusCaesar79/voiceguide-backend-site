@@ -28,7 +28,45 @@ except Exception:  # pragma: no cover
 
 router = APIRouter(prefix="/checkout", tags=["Checkout"])
 
-InvoiceMode = Literal["PERSON_IT", "VAT_IT", "COMPANY_EXT"]
+# 2026-12-12 (richiesta di Valerio): dati fiscali OBBLIGATORI per ogni ordine
+# + "Privato estero" (PERSON_EXT).
+InvoiceMode = Literal["PERSON_IT", "VAT_IT", "PERSON_EXT", "COMPANY_EXT"]
+
+_CF_RE = re.compile(r"^[A-Z]{6}[0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$")
+_EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
+# Nomi di paese più comuni (nelle lingue del sito) -> ISO2. Se non lo
+# riconosciamo NON inventiamo un codice: il nome completo resta nell'indirizzo.
+_COUNTRY_ISO2 = {
+    "italia": "IT", "italy": "IT", "italie": "IT", "italien": "IT",
+    "germania": "DE", "germany": "DE", "deutschland": "DE", "allemagne": "DE", "alemania": "DE", "alemanha": "DE",
+    "francia": "FR", "france": "FR", "frankreich": "FR", "frança": "FR",
+    "spagna": "ES", "spain": "ES", "españa": "ES", "espana": "ES", "espagne": "ES", "spanien": "ES", "espanha": "ES",
+    "portogallo": "PT", "portugal": "PT",
+    "svizzera": "CH", "switzerland": "CH", "schweiz": "CH", "suisse": "CH", "suiza": "CH",
+    "austria": "AT", "österreich": "AT", "osterreich": "AT", "autriche": "AT",
+    "regno unito": "GB", "united kingdom": "GB", "uk": "GB", "inghilterra": "GB", "england": "GB", "royaume-uni": "GB", "reino unido": "GB",
+    "irlanda": "IE", "ireland": "IE",
+    "olanda": "NL", "paesi bassi": "NL", "netherlands": "NL", "nederland": "NL", "pays-bas": "NL", "países bajos": "NL",
+    "belgio": "BE", "belgium": "BE", "belgique": "BE", "belgië": "BE", "bélgica": "BE",
+    "lussemburgo": "LU", "luxembourg": "LU",
+    "polonia": "PL", "poland": "PL", "polska": "PL", "pologne": "PL",
+    "grecia": "GR", "greece": "GR", "ελλάδα": "GR", "grèce": "GR",
+    "croazia": "HR", "croatia": "HR", "hrvatska": "HR",
+    "slovenia": "SI", "slovenija": "SI",
+    "malta": "MT",
+    "san marino": "SM",
+    "romania": "RO", "românia": "RO",
+    "repubblica ceca": "CZ", "czech republic": "CZ", "czechia": "CZ",
+    "ungheria": "HU", "hungary": "HU",
+    "svezia": "SE", "sweden": "SE", "danimarca": "DK", "denmark": "DK", "norvegia": "NO", "norway": "NO", "finlandia": "FI", "finland": "FI",
+    "turchia": "TR", "turkey": "TR", "türkiye": "TR", "turkiye": "TR",
+    "russia": "RU", "россия": "RU",
+    "stati uniti": "US", "usa": "US", "united states": "US", "estados unidos": "US", "états-unis": "US",
+    "canada": "CA", "brasile": "BR", "brazil": "BR", "brasil": "BR", "argentina": "AR", "messico": "MX", "mexico": "MX", "méxico": "MX",
+    "australia": "AU", "cina": "CN", "china": "CN", "中国": "CN", "giappone": "JP", "japan": "JP", "日本": "JP",
+    "corea del sud": "KR", "south korea": "KR", "korea": "KR", "대한민국": "KR", "한국": "KR",
+}
 
 SUPPORTED_LANGS = {"it", "en", "es", "fr", "de"}
 SITE_URL = "https://voiceguideapp.com"  # dominio pubblico del sito
@@ -58,6 +96,7 @@ class Invoice(BaseModel):
     mode: InvoiceMode
     person_it: Optional[Dict[str, Any]] = None
     vat_it: Optional[Dict[str, Any]] = None
+    person_ext: Optional[Dict[str, Any]] = None
     company_ext: Optional[Dict[str, Any]] = None
     address: Address
 
@@ -135,15 +174,56 @@ def _normalize_product_code(raw: Optional[str]) -> str:
 
 
 def _normalize_country_iso2(raw: Optional[str], fallback: Optional[str] = None) -> Optional[str]:
+    """
+    Nome o codice del paese -> ISO2. Prima prendeva le prime due lettere del
+    nome ("Germania" -> "GE" = Georgia): ora codice a 2 lettere o nome noto,
+    altrimenti fallback (None) e il nome completo resta nell'indirizzo.
+    """
     if raw is None:
         return fallback
     s = str(raw).strip()
     if not s:
         return fallback
-    s2 = "".join([c for c in s if c.isalpha()])
-    if len(s2) < 2:
-        return fallback
-    return s2[:2].upper()
+    if len(s) == 2 and s.isalpha() and s.isascii():
+        return s.upper()
+    return _COUNTRY_ISO2.get(s.lower(), fallback)
+
+
+def _s(d: Optional[Dict[str, Any]], key: str) -> str:
+    return str((d or {}).get(key) or "").strip()
+
+
+def _validate_invoice(invoice: Optional[Invoice]) -> None:
+    """Dati fiscali obbligatori (2026-12-12): rifiuta l'ordine se mancano."""
+    if invoice is None:
+        raise HTTPException(status_code=400, detail="Billing details are required.")
+
+    a = invoice.address
+    if len((a.line or "").strip()) < 3 or len((a.city or "").strip()) < 2 or len((a.zip or "").strip()) < 3 or len((a.country or "").strip()) < 2:
+        raise HTTPException(status_code=400, detail="Billing address is incomplete.")
+
+    mode = invoice.mode
+    if mode == "PERSON_IT":
+        if len(_s(invoice.person_it, "full_name")) < 3:
+            raise HTTPException(status_code=400, detail="Full name is required.")
+        if not _CF_RE.match(_s(invoice.person_it, "cf").upper()):
+            raise HTTPException(status_code=400, detail="Invalid Italian tax code (codice fiscale).")
+    elif mode == "VAT_IT":
+        if len(_s(invoice.vat_it, "company")) < 2:
+            raise HTTPException(status_code=400, detail="Company name is required.")
+        vat = re.sub(r"\s+", "", _s(invoice.vat_it, "vat").upper())
+        if vat.startswith("IT"):
+            vat = vat[2:]
+        if not re.fullmatch(r"\d{11}", vat):
+            raise HTTPException(status_code=400, detail="Invalid Italian VAT number (partita IVA).")
+        if len(_s(invoice.vat_it, "sdi")) < 6 and not _EMAIL_RE.match(_s(invoice.vat_it, "pec")):
+            raise HTTPException(status_code=400, detail="SDI code or PEC is required.")
+    elif mode == "PERSON_EXT":
+        if len(_s(invoice.person_ext, "full_name")) < 3:
+            raise HTTPException(status_code=400, detail="Full name is required.")
+    elif mode == "COMPANY_EXT":
+        if len(_s(invoice.company_ext, "company")) < 2 or len(_s(invoice.company_ext, "vat_or_tax_id")) < 4 or len(_s(invoice.company_ext, "country")) < 2:
+            raise HTTPException(status_code=400, detail="Company name, VAT/Tax ID and country are required.")
 
 
 def _build_checkout_success_url(order_id: int, lang: str, success_url: Optional[AnyHttpUrl]) -> str:
@@ -192,11 +272,30 @@ def _save_billing_from_invoice(db: Session, order_id: int, invoice: Invoice) -> 
         sdi_code = (vat.get("sdi") or "").strip() or None
         pec = (vat.get("pec") or "").strip() or None
 
+    elif mode == "PERSON_EXT":
+        pe = invoice.person_ext or {}
+        company_name = (pe.get("full_name") or "").strip() or None
+        tax_code = ((pe.get("tax_id") or "").strip() or None)
+        country = _normalize_country_iso2(addr.country)
+
     elif mode == "COMPANY_EXT":
         ext = invoice.company_ext or {}
         company_name = (ext.get("company") or "").strip() or None
         vat_number = (ext.get("vat_or_tax_id") or "").strip() or None
-        country = _normalize_country_iso2(ext.get("country"))
+        country = _normalize_country_iso2(ext.get("country")) or _normalize_country_iso2(addr.country)
+
+    if mode == "VAT_IT" and vat_number:
+        vat_number = re.sub(r"\s+", "", vat_number.upper())
+        if vat_number.startswith("IT"):
+            vat_number = vat_number[2:]
+    if tax_code:
+        tax_code = tax_code.upper()[:32]
+
+    # Esteri: il nome completo del paese resta nell'indirizzo (la colonna
+    # country ha solo 2 lettere e non tutti i nomi sono riconosciuti).
+    address_line = addr.line.strip() if addr.line else None
+    if mode in ("PERSON_EXT", "COMPANY_EXT") and address_line and addr.country:
+        address_line = f"{address_line} – {addr.country.strip()}"[:255]
 
     bd = OrderBillingDetails(
         order_id=order_id,
@@ -205,7 +304,7 @@ def _save_billing_from_invoice(db: Session, order_id: int, invoice: Invoice) -> 
         company_name=company_name,
         vat_number=vat_number,
         tax_code=tax_code,
-        address=addr.line.strip() if addr.line else None,
+        address=address_line,
         city=addr.city.strip() if addr.city else None,
         zip_code=addr.zip.strip() if addr.zip else None,
         province=addr.province.strip() if addr.province else None,
@@ -462,6 +561,8 @@ def create_order_real(data: CheckoutIntent, db: Session = Depends(get_db)):
     resolved_product = _normalize_product_code(data.product)
     if not resolved_product:
         raise HTTPException(status_code=400, detail="Invalid product")
+
+    _validate_invoice(data.invoice)
 
     order_type, package_id, quantity = _parse_product_to_order_fields(db, resolved_product)
 
