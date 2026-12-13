@@ -680,7 +680,9 @@ def create_stripe_checkout_session(payload: StripeSessionIn, db: Session = Depen
     try:
         session = stripe.checkout.Session.create(
             mode="payment",
-            payment_method_types=["card"],
+            # Nessun payment_method_types: Stripe mostra i metodi accesi nel
+            # Dashboard (carta, Klarna, Revolut Pay, ...). Il webhook consegna
+            # la licenza solo quando session.payment_status == "paid".
             customer_email=order.buyer_email,
             line_items=[
                 {

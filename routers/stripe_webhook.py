@@ -75,10 +75,22 @@ async def _handle_stripe_webhook(request: Request, db: Session) -> dict:
     # -----------------------------------
     # checkout.session.completed (main)
     # -----------------------------------
-    if event_type == "checkout.session.completed":
+    if event_type in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
         session_obj = event["data"]["object"]
 
         session_id = session_obj.get("id")
+
+        # ✅ Guard-rail: consegna solo se i soldi sono davvero arrivati.
+        # Con metodi a conferma differita (es. SEPA) "completed" arriva con
+        # payment_status="unpaid"; la conferma arriva poi con
+        # checkout.session.async_payment_succeeded.
+        session_payment_status = session_obj.get("payment_status")
+        if session_payment_status != "paid":
+            print(
+                "[stripe_webhook] NOT PAID YET -> NOT MARKING PAID | "
+                f"event={event_type} session_id={session_id} payment_status={session_payment_status}"
+            )
+            return {"ok": True, "ignored": "not_paid_yet", "payment_status": session_payment_status}
         metadata = session_obj.get("metadata") or {}
         order_id_raw = metadata.get("order_id")
 
